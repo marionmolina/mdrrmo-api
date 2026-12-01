@@ -13,5 +13,5 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 
 echo json_encode([
     'success' => true,
-    'message' => 'Your Municipality MDRRMO API is running.'
+    'message' => 'Padre Burgos MDRRMO API is running.'
 ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);

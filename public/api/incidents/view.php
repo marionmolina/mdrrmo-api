@@ -1,71 +1,106 @@
 <?php
+declare(strict_types=1);
 
-header('Content-Type: application/json');
+header('Content-Type: application/json; charset=utf-8');
+header('Access-Control-Allow-Origin: *');
+header('Access-Control-Allow-Methods: GET, OPTIONS');
+header('Access-Control-Allow-Headers: Content-Type, Authorization');
 
-require_once __DIR__ . '/../../../src/database.php';
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
+    header('Allow: GET, OPTIONS');
+    http_response_code(405);
+    echo json_encode([
+        'success' => false,
+        'message' => 'Method not allowed. Use GET to view an incident.'
+    ]);
+    exit;
+}
+
+require_once __DIR__ . '/../../../src/db_connection.php';
 
 try {
+    if (
+        !isset($_GET['id']) ||
+        trim((string) $_GET['id']) === '' ||
+        filter_var($_GET['id'], FILTER_VALIDATE_INT) === false
+    ) {
+        http_response_code(400);
+        echo json_encode([
+            'success' => false,
+            'message' => 'A valid numeric incident ID is required.'
+        ]);
+        exit;
+    }
 
-   if (!isset($_GET['id'])) {
+    $id = (int) $_GET['id'];
+    if ($id <= 0) {
+        http_response_code(400);
+        echo json_encode([
+            'success' => false,
+            'message' => 'Incident ID must be a positive number.'
+        ]);
+        exit;
+    }
 
-       http_response_code(400);
+    $pdo = getDatabaseConnection();
 
-       echo json_encode([
-           'success' => false,
-           'message' => 'Incident ID is required.'
-       ]);
+    $sql = '
+        SELECT
+            incident_id,
+            emergency_type,
+            description,
+            persons_affected,
+            latitude,
+            longitude,
+            gps_accuracy,
+            status,
+            reported_at
+        FROM public.emergency_incidents
+        WHERE incident_id = :id
+    ';
 
-       exit;
-   }
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute([':id' => $id]);
+    $incident = $stmt->fetch(PDO::FETCH_ASSOC);
 
-   $id = (int) $_GET['id'];
+    if (!$incident) {
+        http_response_code(404);
+        echo json_encode([
+            'success' => false,
+            'message' => 'Incident not found.'
+        ]);
+        exit;
+    }
 
-   $pdo = getDatabaseConnection();
+    $incident['incident_id'] = (int) $incident['incident_id'];
+    foreach (['persons_affected', 'latitude', 'longitude', 'gps_accuracy'] as $field) {
+        if (
+            array_key_exists($field, $incident) &&
+            $incident[$field] !== null &&
+            $incident[$field] !== '' &&
+            is_numeric($incident[$field])
+        ) {
+            $incident[$field] = $field === 'persons_affected'
+                ? (int) $incident[$field]
+                : (float) $incident[$field];
+        }
+    }
 
-   $sql = "
-       SELECT
-           id,
-           incident_type,
-           description,
-           latitude,
-           longitude,
-           status,
-           created_at
-       FROM incidents
-       WHERE id = :id
-   ";
-
-   $stmt = $pdo->prepare($sql);
-
-   $stmt->execute([
-       ':id' => $id
-   ]);
-
-   $incident = $stmt->fetch();
-
-   if (!$incident) {
-
-       http_response_code(404);
-
-       echo json_encode([
-           'success' => false,
-           'message' => 'Incident not found.'
-       ]);
-
-       exit;
-   }
-
-   echo json_encode([
-       'success' => true,
-       'data' => $incident
-   ]);
+    echo json_encode([
+        'success' => true,
+        'data' => $incident
+    ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
 
 } catch (Throwable $e) {
-
-   http_response_code(500);
-
-   echo json_encode([
-       'success' => false,
-       'message' => $e->getMessage()
-   ]);
+    error_log('MDRRMO incident view API error: ' . $e->getMessage());
+    http_response_code(500);
+    echo json_encode([
+        'success' => false,
+        'message' => 'Unable to retrieve incident report. Check the Render server logs.'
+    ]);
 }

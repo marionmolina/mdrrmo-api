@@ -61,9 +61,6 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 try {
     /**
      * Load the PostgreSQL connection helper.
-     *
-     * Assumes the deployed structure places src/ at /var/www/src/.
-     * Confirm this path against your Dockerfile.
      */
     $databaseFile = dirname(__DIR__, 3)
         . '/src/db_connection.php';
@@ -94,10 +91,24 @@ try {
         );
     }
 
+    // Safely check if resolved_at exists so SELECT never fails if column is absent
+    $colStmt = $pdo->prepare("
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'emergency_incidents'
+          AND column_name = 'resolved_at'
+        LIMIT 1
+    ");
+    $colStmt->execute();
+    $hasResolvedAt = (bool) $colStmt->fetchColumn();
+
+    $resolvedColumn = $hasResolvedAt ? 'resolved_at,' : 'NULL AS resolved_at,';
+
     /**
-     * Build the incident query (now includes photo_url).
+     * Build the incident query (includes photo_url and resolved_at).
      */
-    $sql = '
+    $sql = "
         SELECT
             incident_id,
             emergency_type,
@@ -108,10 +119,11 @@ try {
             gps_accuracy,
             status,
             photo_url,
+            {$resolvedColumn}
             reported_at
         FROM public.emergency_incidents
         WHERE 1 = 1
-    ';
+    ";
 
     $params = [];
 

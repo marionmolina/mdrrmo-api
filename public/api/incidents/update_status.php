@@ -1,10 +1,34 @@
 <?php
 declare(strict_types=1);
 
+/**
+ * MDRRMO Response Emergency System
+ * Command Center - Incident Status Update API
+ *
+ * Endpoint:
+ * POST /api/incidents/update_status.php
+ */
+
 header('Content-Type: application/json; charset=utf-8');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: POST, PATCH, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+
+function mdrrmoUpdateStatusResponse(
+    int $statusCode,
+    array $payload
+): void {
+    http_response_code($statusCode);
+
+    echo json_encode(
+        $payload,
+        JSON_UNESCAPED_SLASHES |
+        JSON_INVALID_UTF8_SUBSTITUTE
+    );
+
+    exit;
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(204);
@@ -12,12 +36,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 if (!in_array($_SERVER['REQUEST_METHOD'], ['POST', 'PATCH'], true)) {
-    http_response_code(405);
-    echo json_encode([
+    header('Allow: POST, PATCH, OPTIONS');
+
+    mdrrmoUpdateStatusResponse(405, [
         'success' => false,
-        'error'   => 'Method not allowed. Use POST or PATCH.'
+        'message' => 'Method not allowed. Use POST or PATCH.'
     ]);
-    exit;
 }
 
 $rawBody = file_get_contents('php://input');
@@ -26,101 +50,118 @@ if (!is_array($input)) {
     $input = $_POST;
 }
 
-$incidentId = isset($input['incident_id']) ? (int)$input['incident_id'] : 0;
-$status = isset($input['status']) ? strtolower(trim((string)$input['status'])) : '';
+$incidentId = isset($input['incident_id'])
+    ? filter_var($input['incident_id'], FILTER_VALIDATE_INT)
+    : false;
+$status = isset($input['status'])
+    ? strtolower(trim((string) $input['status']))
+    : '';
 
 $allowedStatuses = ['reported', 'resolved'];
 
-if ($incidentId <= 0) {
-    http_response_code(400);
-    echo json_encode([
+if ($incidentId === false || $incidentId === null || (int) $incidentId <= 0) {
+    mdrrmoUpdateStatusResponse(400, [
         'success' => false,
-        'error'   => 'Valid incident_id is required.'
+        'message' => 'Valid incident_id is required.'
     ]);
-    exit;
 }
 
 if (!in_array($status, $allowedStatuses, true)) {
-    http_response_code(400);
-    echo json_encode([
+    mdrrmoUpdateStatusResponse(400, [
         'success' => false,
-        'error'   => 'Invalid status. Allowed values: reported, resolved.'
+        'message' => 'Invalid status. Allowed values: reported, resolved.'
     ]);
-    exit;
 }
 
 try {
-    $pdo = null;
-    foreach ([
-        __DIR__ . '/../../config/db.php',
-        __DIR__ . '/../../db.php',
-        __DIR__ . '/../db.php',
-    ] as $dbFile) {
-        if (file_exists($dbFile)) {
-            require_once $dbFile;
-            break;
-        }
+    $databaseFile = dirname(__DIR__, 3)
+        . '/src/db_connection.php';
+
+    if (
+        !is_file($databaseFile) ||
+        !is_readable($databaseFile)
+    ) {
+        throw new RuntimeException(
+            'Database connection helper not found or unreadable: '
+            . $databaseFile
+        );
     }
 
-    if (!($pdo instanceof PDO)) {
-        $databaseUrl = getenv('DATABASE_URL');
-        if ($databaseUrl) {
-            $parts = parse_url($databaseUrl);
-            $host = $parts['host'] ?? 'localhost';
-            $port = $parts['port'] ?? 5432;
-            $dbName = ltrim($parts['path'] ?? '', '/');
-            $user = $parts['user'] ?? '';
-            $pass = $parts['pass'] ?? '';
-            $dsn = "pgsql:host={$host};port={$port};dbname={$dbName};sslmode=require";
-            $pdo = new PDO($dsn, $user, $pass, [
-                PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            ]);
-        } else {
-            $host = getenv('DB_HOST') ?: 'localhost';
-            $port = getenv('DB_PORT') ?: '5432';
-            $dbName = getenv('DB_NAME') ?: 'mdrrmo_db';
-            $user = getenv('DB_USER') ?: 'mdrrmo_user';
-            $pass = getenv('DB_PASS') ?: '';
-            $dsn = "pgsql:host={$host};port={$port};dbname={$dbName}";
-            $pdo = new PDO($dsn, $user, $pass, [
-                PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            ]);
-        }
+    require_once $databaseFile;
+
+    if (!function_exists('getDatabaseConnection')) {
+        throw new RuntimeException(
+            'getDatabaseConnection() is not defined in db_connection.php.'
+        );
     }
 
-    $stmt = $pdo->prepare(
-        "UPDATE public.emergency_incidents
-         SET status = :status,
-             resolved_at = CASE WHEN :status = 'resolved' THEN NOW() ELSE NULL END
-         WHERE incident_id = :incident_id
-         RETURNING incident_id, status, resolved_at"
-    );
+    $pdo = getDatabaseConnection();
+
+    if (!$pdo instanceof PDO) {
+        throw new RuntimeException(
+            'Database helper did not return a valid PDO connection.'
+        );
+    }
+
+    // Check whether resolved_at exists so this works both before and after adding resolved_at.
+    $colStmt = $pdo->prepare("
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'emergency_incidents'
+          AND column_name = 'resolved_at'
+        LIMIT 1
+    ");
+    $colStmt->execute();
+    $hasResolvedAt = (bool) $colStmt->fetchColumn();
+
+    if ($hasResolvedAt) {
+        $stmt = $pdo->prepare("
+            UPDATE public.emergency_incidents
+            SET status = :status,
+                resolved_at = CASE WHEN :status = 'resolved' THEN NOW() ELSE NULL END
+            WHERE incident_id = :incident_id
+            RETURNING incident_id, status, resolved_at
+        ");
+    } else {
+        $stmt = $pdo->prepare('
+            UPDATE public.emergency_incidents
+            SET status = :status
+            WHERE incident_id = :incident_id
+            RETURNING incident_id, status
+        ');
+    }
+
     $stmt->execute([
         ':status'      => $status,
-        ':incident_id' => $incidentId,
+        ':incident_id' => (int) $incidentId,
     ]);
 
-    $updated = $stmt->fetch();
+    $updated = $stmt->fetch(PDO::FETCH_ASSOC);
 
     if (!$updated) {
-        http_response_code(404);
-        echo json_encode([
+        mdrrmoUpdateStatusResponse(404, [
             'success' => false,
-            'error'   => 'Incident not found.'
+            'message' => 'Incident not found.'
         ]);
-        exit;
     }
 
-    echo json_encode([
+    $updated['incident_id'] = (int) $updated['incident_id'];
+
+    mdrrmoUpdateStatusResponse(200, [
         'success'  => true,
+        'message'  => 'Incident status updated successfully.',
+        'data'     => $updated,
         'incident' => $updated
     ]);
 } catch (Throwable $e) {
-    http_response_code(500);
-    echo json_encode([
+    error_log(
+        'MDRRMO incident status update error: ' .
+        $e->getMessage()
+    );
+
+    mdrrmoUpdateStatusResponse(500, [
         'success' => false,
-        'error'   => 'Database error while updating incident status.'
+        'message' => 'Unable to update incident status. Check the server logs.'
     ]);
 }

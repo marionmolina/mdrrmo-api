@@ -118,7 +118,7 @@ try {
     if ($hasResolvedAt) {
         $stmt = $pdo->prepare("
             UPDATE public.emergency_incidents
-            SET status = :status,
+            SET status = CAST(:status AS VARCHAR),
                 resolved_at = CASE WHEN :status = 'resolved' THEN NOW() ELSE NULL END
             WHERE incident_id = :incident_id
             RETURNING incident_id, status, resolved_at
@@ -126,7 +126,7 @@ try {
     } else {
         $stmt = $pdo->prepare('
             UPDATE public.emergency_incidents
-            SET status = :status
+            SET status = CAST(:status AS VARCHAR)
             WHERE incident_id = :incident_id
             RETURNING incident_id, status
         ');

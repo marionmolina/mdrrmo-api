@@ -59,6 +59,7 @@ try {
             longitude,
             gps_accuracy,
             status,
+            photo_url,
             reported_at
         FROM public.emergency_incidents
         WHERE incident_id = :id

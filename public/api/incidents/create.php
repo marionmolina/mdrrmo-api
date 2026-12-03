@@ -39,6 +39,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 try {
+    // db_connection.php is in the repository's src directory.
     require_once __DIR__ . '/../../../src/db_connection.php';
 
     if (!function_exists('getDatabaseConnection')) {
@@ -54,12 +55,14 @@ try {
     if (stripos($contentType, 'application/json') !== false) {
         $rawBody = file_get_contents('php://input');
         $decoded = json_decode($rawBody ?: '', true);
+
         if (!is_array($decoded)) {
             respond(400, [
                 'success' => false,
                 'message' => 'Invalid JSON payload.'
             ]);
         }
+
         $input = $decoded;
     }
 
@@ -114,7 +117,10 @@ try {
         ]);
     }
 
-    if (!is_numeric($latitudeRaw) || !is_numeric($longitudeRaw)) {
+    if (
+        !is_numeric($latitudeRaw) ||
+        !is_numeric($longitudeRaw)
+    ) {
         respond(422, [
             'success' => false,
             'message' => 'Valid GPS latitude and longitude are required.'
@@ -136,6 +142,7 @@ try {
     }
 
     $accuracy = null;
+
     if ($accuracyRaw !== null && $accuracyRaw !== '') {
         if (!is_numeric($accuracyRaw) || (float)$accuracyRaw < 0) {
             respond(422, [
@@ -143,10 +150,13 @@ try {
                 'message' => 'GPS accuracy must be a non-negative number.'
             ]);
         }
+
         $accuracy = (float)$accuracyRaw;
     }
 
+    // Validate optional Cloudinary HTTPS photo URL.
     $photoUrl = null;
+
     if ($photoUrlRaw !== null && trim((string)$photoUrlRaw) !== '') {
         $candidateUrl = trim((string)$photoUrlRaw);
         $validUrl = filter_var($candidateUrl, FILTER_VALIDATE_URL) !== false;
@@ -164,6 +174,11 @@ try {
 
     $pdo = getDatabaseConnection();
 
+    /*
+     * IMPORTANT:
+     * geom is NOT NULL in your database. Build it from longitude
+     * first, then latitude, using the WGS84 coordinate reference system.
+     */
     $sql = "
         INSERT INTO public.emergency_incidents (
             emergency_type,
@@ -226,7 +241,9 @@ try {
         'reported_at' => $incident['reported_at'],
         'photo_url' => $incident['photo_url']
     ]);
+
 } catch (Throwable $e) {
+    // Keep detailed errors in Render logs, not in the public response.
     error_log(
         'MDRRMO create incident API error: ' .
         get_class($e) . ': ' . $e->getMessage()
